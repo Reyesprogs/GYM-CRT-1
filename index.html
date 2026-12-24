@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="description" content="GYM//CRT - Terminal monocromática offline-first para entrenamientos">
+  <title>GYM//CRT :: WORKOUT TERMINAL</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23000000'/%3E%3Crect x='4' y='4' width='56' height='56' fill='none' stroke='%23FFD700' stroke-width='2' stroke-dasharray='4 4'/%3E%3Crect x='14' y='20' width='6' height='24' fill='%23FFD700'/%3E%3Crect x='22' y='29' width='20' height='6' fill='%23FFB800'/%3E%3Crect x='44' y='20' width='6' height='24' fill='%23FFD700'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <!-- Únicamente @supabase/supabase-js y Chart.js por CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="crt-scanlines" aria-hidden="true"></div>
+
+  <!-- BARRA DE ESTADO SUPERIOR ESTILO TERMINAL CRT -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">GYM//CRT</span>
+      <span id="userBadge" class="topbar-user">NO_AUTH</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnSyncNow" type="button" class="chip-btn" title="Sincronizar con Supabase">
+        <span id="syncIndicator">OFFLINE</span>
+      </button>
+      <button id="btnExportCsv" type="button" class="chip-btn" title="Exportar todo el historial a CSV">
+        CSV&#8595;
+      </button>
+      <button id="btnLogout" type="button" class="chip-btn hidden" title="Cerrar sesión">
+        SALIR
+      </button>
+    </div>
+  </header>
+
+  <!-- PANTALLA DE LOGIN (SUPABASE AUTH) -->
+  <main id="authScreen" class="auth-container">
+    <section class="crt-box">
+      <div class="crt-box-header">ACCESO AL SISTEMA // SUPABASE AUTH</div>
+      <div class="crt-box-body">
+        <div id="configNotice" class="terminal-alert hidden"></div>
+
+        <form id="authForm" autocomplete="on">
+          <label class="field-label" for="authEmail">&gt; CORREO ELECTRÓNICO</label>
+          <input id="authEmail" type="email" class="crt-input" placeholder="usuario@dominio.com" required autocomplete="email">
+
+          <label class="field-label" for="authPassword">&gt; CONTRASEÑA</label>
+          <input id="authPassword" type="password" class="crt-input" placeholder="••••••••" required minlength="6" autocomplete="current-password">
+
+          <div id="authMessage" class="terminal-msg" role="status" aria-live="polite"></div>
+
+          <div class="auth-buttons">
+            <button id="btnSignIn" type="submit" class="crt-btn crt-btn-primary">
+              [ INICIAR SESIÓN ]
+            </button>
+            <button id="btnSignUp" type="button" class="crt-btn">
+              [ CREAR CUENTA ]
+            </button>
+          </div>
+        </form>
+
+        <div class="auth-local-divider">
+          <span>O TRABAJAR EN MEMORIA LOCAL</span>
+        </div>
+        <button id="btnLocalMode" type="button" class="crt-btn crt-btn-ghost">
+          [ ENTRAR EN MODO OFFLINE LOCAL ]
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- APLICACIÓN PRINCIPAL -->
+  <main id="appScreen" class="app-container hidden">
+
+    <!-- CRONÓMETRO DE DESCANSO PERSISTENTE -->
+    <section id="timerBar" class="crt-box timer-box">
+      <div class="timer-top">
+        <div class="timer-readout-wrap">
+          <span class="timer-tag">DESCANSO</span>
+          <span id="timerDisplay" class="timer-digits">01:30</span>
+        </div>
+        <div class="timer-main-controls">
+          <button id="btnTimerToggle" type="button" class="crt-btn crt-btn-primary timer-action-btn">
+            INICIAR
+          </button>
+          <button id="btnTimerReset" type="button" class="crt-btn timer-reset-btn" title="Reiniciar cronómetro">
+            RST
+          </button>
+        </div>
+      </div>
+      <div class="timer-presets">
+        <button type="button" class="preset-btn active" data-seconds="90">90s</button>
+        <button type="button" class="preset-btn" data-seconds="120">120s</button>
+        <button id="btnTimerMinus15" type="button" class="preset-btn">-15s</button>
+        <button id="btnTimerPlus15" type="button" class="preset-btn">+15s</button>
+        <div class="custom-timer-wrap">
+          <input id="customTimerInput" type="number" min="5" max="999" step="5" value="90" class="crt-input timer-custom-input" aria-label="Segundos personalizados">
+          <span class="unit-suffix">s</span>
+        </div>
+        <label class="auto-timer-toggle" title="Iniciar descanso automáticamente al guardar serie">
+          <input id="autoStartTimer" type="checkbox" checked>
+          <span>AUTO</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PESTAÑA 1: RESUMEN (IZQUIERDA: AVANCES/CATEGORÍAS | DERECHA: HOY)   -->
+    <!-- =================================================================== -->
+    <section id="viewToday" class="view-section">
+      <!-- Conmutador rápido en celular para alternar entre Avances y Hoy sin scroll largo -->
+      <div id="resumenMobileTabs" class="resumen-mobile-tabs" role="tablist" aria-label="Paneles de Resumen">
+        <button type="button" class="preset-btn mobile-col-btn" data-col="colSummary">
+          AVANCES Y CATEGORÍAS
+        </button>
+        <button type="button" class="preset-btn mobile-col-btn active" data-col="colToday">
+          REGISTRO DE HOY
+        </button>
+      </div>
+
+      <div class="resumen-2col-grid">
+        <!-- COLUMNA IZQUIERDA: RESUMEN DE CATEGORÍAS Y EJERCICIOS -->
+        <div id="colSummary" class="resumen-col mobile-hidden-col">
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span>RESUMEN // CATEGORÍAS Y AVANCES</span>
+              <span id="summaryGlobalBadge" class="header-stat">--</span>
+            </div>
+            <div class="crt-box-body">
+              <div id="summaryKpiStrip" class="summary-kpi-strip"></div>
+
+              <div class="summary-filter-row" role="group" aria-label="Filtro de estado de ejercicios">
+                <button type="button" class="step-chip summary-filter-btn active" data-filter="all">TODOS</button>
+                <button type="button" class="step-chip summary-filter-btn" data-filter="up">AVANCES</button>
+                <button type="button" class="step-chip summary-filter-btn" data-filter="lag">RETRASOS</button>
+              </div>
+
+              <div id="categorySummaryList" class="category-summary-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- COLUMNA DERECHA: LO DE HOY (REGISTRO LIBRE + BITÁCORA DEL DÍA) -->
+        <div id="colToday" class="resumen-col">
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span>TERMINAL DE SERIE // HOY</span>
+              <button id="btnGoToGroupsQuick" type="button" class="link-btn">[IR A GRUPOS &gt;]</button>
+            </div>
+            <div class="crt-box-body">
+              <div class="date-nav-row">
+                <button id="btnPrevDay" type="button" class="crt-btn date-step-btn" aria-label="Día anterior">&lt;</button>
+                <input id="workoutDate" type="date" class="crt-input date-input">
+                <button id="btnTodayDate" type="button" class="crt-btn date-today-btn">HOY</button>
+                <button id="btnNextDay" type="button" class="crt-btn date-step-btn" aria-label="Día siguiente">&gt;</button>
+              </div>
+
+              <div class="field-header-row">
+                <span class="field-label">&gt; CATEGORÍA</span>
+                <button id="btnNewExercise" type="button" class="link-btn">[+ NUEVO EJERCICIO]</button>
+              </div>
+              <div id="categoryPills" class="category-pills" role="group" aria-label="Categorías de ejercicio"></div>
+
+              <label class="field-label" for="exerciseSelect">&gt; EJERCICIO</label>
+              <select id="exerciseSelect" class="crt-select"></select>
+
+              <div id="lastSetBanner" class="last-set-banner">
+                ÚLTIMO REGISTRO: SIN HISTORIAL PREVIO
+              </div>
+
+              <div class="metric-control-head">
+                <span class="field-label">&gt; PESO</span>
+                <div class="step-selector" role="group" aria-label="Incremento de peso">
+                  <span class="step-label">PASO:</span>
+                  <button type="button" class="step-chip" data-step="0.5">0.5</button>
+                  <button type="button" class="step-chip" data-step="1">1</button>
+                  <button type="button" class="step-chip active" data-step="2.5">2.5</button>
+                  <button type="button" class="step-chip" data-step="5">5</button>
+                  <button type="button" class="unit-toggle-btn js-unit-toggle">KG</button>
+                </div>
+              </div>
+              <div class="stepper-row">
+                <button id="btnWeightMinus" type="button" class="crt-btn stepper-btn" aria-label="Disminuir peso">&#8722;</button>
+                <div class="stepper-value-wrap">
+                  <input id="weightInput" type="number" inputmode="decimal" step="0.25" min="0" value="20" class="crt-input stepper-input">
+                  <span class="stepper-unit js-weight-unit-label">KG</span>
+                </div>
+                <button id="btnWeightPlus" type="button" class="crt-btn stepper-btn" aria-label="Aumentar peso">+</button>
+              </div>
+
+              <div class="metric-control-head">
+                <span class="field-label">&gt; REPETICIONES</span>
+                <div class="step-selector">
+                  <button id="btnRepsMinus2" type="button" class="step-chip">-2</button>
+                  <button id="btnRepsPlus2" type="button" class="step-chip">+2</button>
+                </div>
+              </div>
+              <div class="stepper-row">
+                <button id="btnRepsMinus" type="button" class="crt-btn stepper-btn" aria-label="Menos una repetición">&#8722;</button>
+                <div class="stepper-value-wrap">
+                  <input id="repsInput" type="number" inputmode="numeric" step="1" min="0" value="10" class="crt-input stepper-input">
+                  <span class="stepper-unit">REPS</span>
+                </div>
+                <button id="btnRepsPlus" type="button" class="crt-btn stepper-btn" aria-label="Más una repetición">+</button>
+              </div>
+
+              <label class="field-label" for="commentInput">&gt; NOTA / COMENTARIO</label>
+              <input id="commentInput" type="text" maxlength="240" class="crt-input" placeholder="Ej. En press banca, RPE 9, sintió pesado...">
+
+              <button id="btnSaveSet" type="button" class="crt-btn crt-btn-primary save-set-btn">
+                [ + GUARDAR SERIE ]
+              </button>
+            </div>
+          </div>
+
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span id="todaySessionTitle">SESIÓN DE HOY</span>
+              <span id="todaySessionSummary" class="header-stat">0 SERIES</span>
+            </div>
+            <div id="todaySetsList" class="crt-box-body session-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PESTAÑA 2 (NUEVA): GRUPOS (RUTINA SEMANAL LUN-DOM + LLENAR SERIES)  -->
+    <!-- =================================================================== -->
+    <section id="viewGroups" class="view-section hidden">
+      <div class="groups-tab-grid">
+
+        <!-- COLUMNA IZQUIERDA (2 SECCIONES EN VERTICAL):                    -->
+        <!--   ARRIBA: Seleccionar grupo y lista semanal HECHO / PENDIENTE   -->
+        <!--   ABAJO : Crear / editar grupos (Martes, Miércoles, etc.)       -->
+        <div class="groups-vertical-stack">
+          <!-- SECCIÓN ARRIBA: SELECCIONAR GRUPO E IR ELIGIENDO EJERCICIO -->
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span>RUTINA // SELECCIONAR GRUPO</span>
+              <span id="groupWeekBadge" class="header-stat">0/0 HECHOS</span>
+            </div>
+            <div class="crt-box-body">
+              <div id="weekWindowBanner" class="week-window-banner">
+                SEMANA CALENDARIO (LUN - DOM): --
+              </div>
+
+              <div class="group-select-row">
+                <select id="activeGroupSelect" class="crt-select" aria-label="Seleccionar grupo de ejercicios"></select>
+                <button id="btnEditSelectedGroup" type="button" class="crt-btn group-edit-trigger" title="Editar este grupo abajo">
+                  EDIT
+                </button>
+              </div>
+
+              <div class="crt-meter-track group-progress-meter">
+                <div id="groupWeekProgressBar" class="crt-meter-fill" style="width: 0%"></div>
+              </div>
+
+              <div class="group-helper-hint">
+                TOCA UN EJERCICIO PARA REGISTRAR SUS SERIES (EL ESTADO &laquo;HECHO&raquo; DURA DE LUNES A DOMINGO):
+              </div>
+              <div id="activeGroupExercisesList" class="group-run-list"></div>
+            </div>
+          </div>
+
+          <!-- SECCIÓN ABAJO: CREAR Y ORGANIZAR GRUPOS DE EJERCICIOS -->
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span id="groupBuilderTitle">CREAR GRUPO // MARTES, MIÉRCOLES...</span>
+              <button id="btnResetGroupBuilder" type="button" class="link-btn">[NUEVO]</button>
+            </div>
+            <div class="crt-box-body">
+              <input id="editingGroupClientId" type="hidden">
+
+              <label class="field-label" for="groupNameInput">&gt; NOMBRE DEL GRUPO / DÍA</label>
+              <input id="groupNameInput" type="text" maxlength="80" class="crt-input" placeholder="Ej. Miércoles - Pierna y Glúteo">
+
+              <div class="field-header-row">
+                <span class="field-label">&gt; AGREGAR EJERCICIOS AL GRUPO</span>
+                <button id="btnNewExerciseFromGroups" type="button" class="link-btn">[+ CREAR EJERCICIO]</button>
+              </div>
+              <select id="groupAddCategoryFilter" class="crt-select group-cat-filter" aria-label="Filtrar categoría"></select>
+              <div class="group-picker-add-row">
+                <select id="groupExercisePicker" class="crt-select" aria-label="Elegir ejercicio"></select>
+                <button id="btnAddExToGroup" type="button" class="crt-btn crt-btn-primary group-add-btn">
+                  + AÑADIR
+                </button>
+              </div>
+
+              <div class="field-header-row">
+                <span class="field-label">&gt; ORDEN DEL GRUPO (<span id="builderCountLabel">0</span>)</span>
+              </div>
+              <div id="groupDraftList" class="group-draft-list"></div>
+
+              <div class="group-builder-actions">
+                <button id="btnSaveGroup" type="button" class="crt-btn crt-btn-primary">
+                  [ GUARDAR GRUPO ]
+                </button>
+                <button id="btnDeleteGroup" type="button" class="crt-btn crt-btn-danger hidden">
+                  [ BORRAR GRUPO ]
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- COLUMNA DERECHA: REGISTRO INTEGRADO DE SERIES DEL GRUPO ACTIVO -->
+        <div id="groupWorkoutPanel" class="resumen-col">
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span id="grpLoggerHeaderTitle">REGISTRO DE SERIES // GRUPO</span>
+              <span id="grpLoggerStepBadge" class="header-stat">--/--</span>
+            </div>
+            <div class="crt-box-body">
+              <!-- Barra de navegación rápida entre ejercicios del grupo seleccionado -->
+              <div class="grp-exercise-nav">
+                <button id="btnGrpPrevEx" type="button" class="crt-btn grp-nav-btn" title="Ejercicio anterior del grupo">
+                  &lt; ANT
+                </button>
+                <div class="grp-active-ex-box">
+                  <span id="grpActiveExCategory" class="grp-active-cat">CATEGORÍA</span>
+                  <strong id="grpActiveExName" class="grp-active-name">SELECCIONA UN GRUPO</strong>
+                  <span id="grpActiveWeekStatus" class="grp-active-status">PENDIENTE</span>
+                </div>
+                <button id="btnGrpNextEx" type="button" class="crt-btn grp-nav-btn" title="Siguiente ejercicio del grupo">
+                  SIG &gt;
+                </button>
+              </div>
+
+              <!-- Fecha de registro sincronizada -->
+              <div class="date-nav-row grp-date-row">
+                <button id="btnGrpPrevDay" type="button" class="crt-btn date-step-btn" aria-label="Día anterior">&lt;</button>
+                <input id="grpWorkoutDate" type="date" class="crt-input date-input">
+                <button id="btnGrpTodayDate" type="button" class="crt-btn date-today-btn">HOY</button>
+                <button id="btnGrpNextDay" type="button" class="crt-btn date-step-btn" aria-label="Día siguiente">&gt;</button>
+              </div>
+
+              <!-- Última marca + recomendación del ejercicio actual del grupo -->
+              <div id="grpLastSetBanner" class="last-set-banner">
+                ÚLTIMO REGISTRO: --
+              </div>
+              <div id="grpRecommendationBanner" class="ex-insight-rec grp-rec-box">
+                SELECCIONA UN EJERCICIO DEL GRUPO PARA VER SU RECOMENDACIÓN.
+              </div>
+
+              <!-- Controles grandes +/- de Peso -->
+              <div class="metric-control-head">
+                <span class="field-label">&gt; PESO</span>
+                <div class="step-selector" role="group" aria-label="Incremento de peso">
+                  <span class="step-label">PASO:</span>
+                  <button type="button" class="step-chip" data-step="0.5">0.5</button>
+                  <button type="button" class="step-chip" data-step="1">1</button>
+                  <button type="button" class="step-chip active" data-step="2.5">2.5</button>
+                  <button type="button" class="step-chip" data-step="5">5</button>
+                  <button type="button" class="unit-toggle-btn js-unit-toggle">KG</button>
+                </div>
+              </div>
+              <div class="stepper-row">
+                <button id="btnGrpWeightMinus" type="button" class="crt-btn stepper-btn" aria-label="Disminuir peso">&#8722;</button>
+                <div class="stepper-value-wrap">
+                  <input id="grpWeightInput" type="number" inputmode="decimal" step="0.25" min="0" value="20" class="crt-input stepper-input">
+                  <span class="stepper-unit js-weight-unit-label">KG</span>
+                </div>
+                <button id="btnGrpWeightPlus" type="button" class="crt-btn stepper-btn" aria-label="Aumentar peso">+</button>
+              </div>
+
+              <!-- Controles grandes +/- de Repeticiones -->
+              <div class="metric-control-head">
+                <span class="field-label">&gt; REPETICIONES</span>
+                <div class="step-selector">
+                  <button id="btnGrpRepsMinus2" type="button" class="step-chip">-2</button>
+                  <button id="btnGrpRepsPlus2" type="button" class="step-chip">+2</button>
+                </div>
+              </div>
+              <div class="stepper-row">
+                <button id="btnGrpRepsMinus" type="button" class="crt-btn stepper-btn" aria-label="Menos una repetición">&#8722;</button>
+                <div class="stepper-value-wrap">
+                  <input id="grpRepsInput" type="number" inputmode="numeric" step="1" min="0" value="10" class="crt-input stepper-input">
+                  <span class="stepper-unit">REPS</span>
+                </div>
+                <button id="btnGrpRepsPlus" type="button" class="crt-btn stepper-btn" aria-label="Más una repetición">+</button>
+              </div>
+
+              <!-- Nota -->
+              <label class="field-label" for="grpCommentInput">&gt; NOTA / COMENTARIO</label>
+              <input id="grpCommentInput" type="text" maxlength="240" class="crt-input" placeholder="Ej. Última al fallo, subir peso la otra semana...">
+
+              <!-- Acciones combinadas con el flujo del grupo -->
+              <button id="btnGrpSaveSet" type="button" class="crt-btn crt-btn-primary save-set-btn">
+                [ + GUARDAR SERIE EN EJERCICIO ]
+              </button>
+              <button id="btnGrpNextPending" type="button" class="crt-btn grp-next-pending-btn">
+                [ SIGUIENTE EJERCICIO PENDIENTE &gt;&gt; ]
+              </button>
+            </div>
+          </div>
+
+          <!-- Series registradas del ejercicio actual y del grupo en esta sesión -->
+          <div class="crt-box">
+            <div class="crt-box-header">
+              <span id="grpExerciseSetsTitle">SERIES DE ESTE EJERCICIO (SESIÓN)</span>
+              <span id="grpExerciseSetsCount" class="header-stat">0 SERIES</span>
+            </div>
+            <div id="grpCurrentExerciseSetsList" class="crt-box-body session-list"></div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PESTAÑA 3: HISTORIAL (POR FECHA Y POR EJERCICIO)                    -->
+    <!-- =================================================================== -->
+    <section id="viewHistory" class="view-section hidden">
+      <div class="crt-box">
+        <div class="crt-box-header">
+          <span>ARCHIVO DE ENTRENAMIENTOS</span>
+          <button id="btnExportCsvHistory" type="button" class="link-btn">[EXPORTAR CSV]</button>
+        </div>
+        <div class="crt-box-body">
+          <div class="mode-switch-row">
+            <button id="btnHistByDate" type="button" class="crt-btn crt-btn-primary mode-btn">
+              POR FECHA
+            </button>
+            <button id="btnHistByExercise" type="button" class="crt-btn mode-btn">
+              POR EJERCICIO
+            </button>
+          </div>
+
+          <div id="histDateFilterWrap" class="filter-bar">
+            <input id="histSearchInput" type="search" class="crt-input" placeholder="Filtrar por fecha (YYYY-MM), ejercicio o comentario...">
+          </div>
+
+          <div id="histExerciseFilterWrap" class="filter-bar hidden">
+            <select id="histCategorySelect" class="crt-select"></select>
+            <select id="histExerciseSelect" class="crt-select"></select>
+          </div>
+
+          <div id="historyStatsBar" class="stats-strip"></div>
+          <div id="historyContainer" class="history-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PESTAÑA 4: GRÁFICAS (CHART.JS)                                      -->
+    <!-- =================================================================== -->
+    <section id="viewCharts" class="view-section hidden">
+      <div class="crt-box">
+        <div class="crt-box-header">
+          <span>TELEMETRÍA // PROGRESO</span>
+        </div>
+        <div class="crt-box-body">
+          <div class="chart-filters-grid">
+            <div>
+              <label class="field-label" for="chartCategorySelect">&gt; CATEGORÍA</label>
+              <select id="chartCategorySelect" class="crt-select"></select>
+            </div>
+            <div>
+              <label class="field-label" for="chartExerciseSelect">&gt; EJERCICIO</label>
+              <select id="chartExerciseSelect" class="crt-select"></select>
+            </div>
+          </div>
+
+          <div class="metric-tabs" role="tablist">
+            <button type="button" class="crt-btn crt-btn-primary chart-metric-btn" data-metric="maxWeight">
+              PESO MÁX
+            </button>
+            <button type="button" class="crt-btn chart-metric-btn" data-metric="volume">
+              VOLUMEN
+            </button>
+            <button type="button" class="crt-btn chart-metric-btn" data-metric="epley1rm">
+              1RM EPLEY
+            </button>
+          </div>
+
+          <div class="range-pills">
+            <button type="button" class="preset-btn chart-range-btn" data-range="90">3M</button>
+            <button type="button" class="preset-btn chart-range-btn" data-range="180">6M</button>
+            <button type="button" class="preset-btn chart-range-btn" data-range="365">1A</button>
+            <button type="button" class="preset-btn chart-range-btn active" data-range="0">TODO</button>
+          </div>
+
+          <div id="chartKpiGrid" class="kpi-grid"></div>
+
+          <div class="chart-canvas-wrap">
+            <canvas id="progressChart"></canvas>
+            <div id="chartEmptyState" class="empty-state hidden">
+              SIN DATOS SUFICIENTES PARA GRAFICAR ESTE EJERCICIO.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- NAVEGACIÓN INFERIOR DE 4 PESTAÑAS CÓMODA A UNA MANO -->
+  <nav id="bottomNav" class="bottom-nav hidden" aria-label="Navegación principal">
+    <button type="button" class="nav-tab active" data-target="viewToday">
+      <span class="nav-icon">[#]</span>
+      <span class="nav-text">RESUMEN</span>
+    </button>
+    <button type="button" class="nav-tab" data-target="viewGroups">
+      <span class="nav-icon">[&#9638;]</span>
+      <span class="nav-text">GRUPOS</span>
+    </button>
+    <button type="button" class="nav-tab" data-target="viewHistory">
+      <span class="nav-icon">[&#8801;]</span>
+      <span class="nav-text">HISTORIAL</span>
+    </button>
+    <button type="button" class="nav-tab" data-target="viewCharts">
+      <span class="nav-icon">[/\]</span>
+      <span class="nav-text">GRÁFICAS</span>
+    </button>
+  </nav>
+
+  <!-- MODAL: EDITAR SERIE -->
+  <div id="editModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <div class="crt-box modal-box">
+      <div class="crt-box-header">
+        <span id="editModalTitle">EDITAR SERIE</span>
+        <button id="btnCloseEditModal" type="button" class="link-btn">[X]</button>
+      </div>
+      <div class="crt-box-body">
+        <input id="editClientId" type="hidden">
+        <div id="editExerciseLabel" class="last-set-banner"></div>
+
+        <label class="field-label" for="editDateInput">&gt; FECHA</label>
+        <input id="editDateInput" type="date" class="crt-input">
+
+        <div class="edit-row-2col">
+          <div>
+            <label class="field-label" for="editWeightInput">&gt; PESO</label>
+            <input id="editWeightInput" type="number" inputmode="decimal" step="0.25" min="0" class="crt-input">
+          </div>
+          <div>
+            <label class="field-label" for="editUnitSelect">&gt; UNIDAD</label>
+            <select id="editUnitSelect" class="crt-select">
+              <option value="kg">KG</option>
+              <option value="lb">LB</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="field-label" for="editRepsInput">&gt; REPETICIONES</label>
+        <input id="editRepsInput" type="number" inputmode="numeric" step="1" min="0" class="crt-input">
+
+        <label class="field-label" for="editCommentInput">&gt; COMENTARIO</label>
+        <input id="editCommentInput" type="text" maxlength="240" class="crt-input">
+
+        <div class="modal-actions">
+          <button id="btnSaveEdit" type="button" class="crt-btn crt-btn-primary">
+            [ GUARDAR CAMBIOS ]
+          </button>
+          <button id="btnDeleteFromModal" type="button" class="crt-btn crt-btn-danger">
+            [ BORRAR SERIE ]
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NUEVO EJERCICIO -->
+  <div id="exerciseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exerciseModalTitle">
+    <div class="crt-box modal-box">
+      <div class="crt-box-header">
+        <span id="exerciseModalTitle">REGISTRAR EJERCICIO</span>
+        <button id="btnCloseExerciseModal" type="button" class="link-btn">[X]</button>
+      </div>
+      <div class="crt-box-body">
+        <label class="field-label" for="newExerciseName">&gt; NOMBRE DEL EJERCICIO</label>
+        <input id="newExerciseName" type="text" maxlength="100" class="crt-input" placeholder="Ej. Sentadilla Libre">
+
+        <label class="field-label" for="newExerciseCategory">&gt; CATEGORÍA</label>
+        <input id="newExerciseCategory" type="text" maxlength="50" list="categorySuggestions" class="crt-input" placeholder="Ej. Legs, Chest, Back...">
+        <datalist id="categorySuggestions"></datalist>
+
+        <label class="field-label" for="newExerciseUnit">&gt; UNIDAD POR DEFECTO</label>
+        <select id="newExerciseUnit" class="crt-select">
+          <option value="kg">KG</option>
+          <option value="lb">LB</option>
+        </select>
+
+        <div class="modal-actions">
+          <button id="btnCreateExercise" type="button" class="crt-btn crt-btn-primary">
+            [ CREAR EJERCICIO ]
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST TERMINAL -->
+  <div id="toast" class="crt-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
