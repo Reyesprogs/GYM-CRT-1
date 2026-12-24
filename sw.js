@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gym-crt-v5';
+const CACHE_NAME = 'gym-crt-v6';
 
 const APP_SHELL = [
   './',

@@ -9,10 +9,11 @@ const STORAGE_KEYS = {
   EXERCISES: 'gym_crt_exercises_v1',
   SETS: 'gym_crt_sets_v1',
   GROUPS: 'gym_crt_groups_v1',
-  PREFS: 'gym_crt_prefs_v1'
+  PREFS: 'gym_crt_prefs_v1',
+  OWNER_UID: 'gym_crt_owner_uid_v1'
 };
 
-// Catálogo base extraído de tu rutina FitNotes para uso inmediato incluso 100% offline
+// Catálogo base para uso inmediato offline o en cuentas nuevas
 const DEFAULT_EXERCISES = [
   { name: 'Pecho Plano', category: 'Chest', default_unit: 'kg' },
   { name: 'Pecho Inclinado', category: 'Chest', default_unit: 'kg' },
@@ -36,7 +37,7 @@ const DEFAULT_EXERCISES = [
   { name: 'Antebrazo Polea Abajo', category: 'Antebrazo', default_unit: 'kg' }
 ];
 
-// Grupos de ejemplo basados en tus días reales de entrenamiento (editables y borrables)
+// Grupos de ejemplo iniciales (editables y borrables)
 const DEFAULT_GROUPS = [
   {
     name: 'Martes — Pecho, Tríceps y Hombro',
@@ -78,18 +79,18 @@ const DEFAULT_GROUPS = [
   }
 ];
 
-// Estado global de la aplicación
 const state = {
   supabase: null,
   isConfigured: false,
   user: null,
   localMode: false,
   isSyncing: false,
+  activeViewId: 'viewToday',
   exercises: [],
   sets: [],
   groups: [],
   groupDraftExercises: [],
-  expandedCategories: new Set(['Chest', 'Back', 'Legs']),
+  expandedCategories: new Set(['Chest']),
   summaryFilter: 'all',
   mobileActiveCol: 'colToday',
   prefs: {
@@ -118,7 +119,7 @@ const state = {
 };
 
 // ============================================================================
-// UTILIDADES GENERALES Y CALENDARIO SEMANAL (LUNES A DOMINGO)
+// UTILIDADES GENERALES Y SEMANA CALENDARIO (LUNES A DOMINGO)
 // ============================================================================
 function generateUUID() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -153,15 +154,13 @@ function shiftISODate(isoDate, deltaDays) {
 }
 
 /**
- * Devuelve el Lunes y Domingo exactos de la semana calendario correspondiente
- * a isoDateStr (por defecto hoy). El estado "HECHO" dura de lunes a domingo
- * y se reinicia automáticamente el lunes siguiente.
+ * Calcula Lunes y Domingo de la semana calendario actual.
+ * El estado "HECHO" dura de lunes a domingo y se reinicia cada lunes.
  */
 function getCalendarWeekBounds(isoDateStr) {
   const baseIso = isoDateStr || getLocalISODate();
   const parts = baseIso.split('-').map(Number);
   const d = new Date(parts[0], parts[1] - 1, parts[2]);
-  // En JS getDay(): 0=Dom, 1=Lun, 2=Mar, ..., 6=Sáb -> offset desde Lunes:
   const offsetFromMonday = (d.getDay() + 6) % 7;
   const monday = new Date(parts[0], parts[1] - 1, parts[2] - offsetFromMonday);
   const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
@@ -224,8 +223,52 @@ function showToast(msg) {
 }
 
 // ============================================================================
-// PERSISTENCIA LOCAL (LOCALSTORAGE)
+// PERSISTENCIA LOCAL Y AISLAMIENTO ENTRE CUENTAS DISTINTAS
 // ============================================================================
+function buildSeedExercises() {
+  return DEFAULT_EXERCISES.map((ex) => ({
+    id: null,
+    client_id: generateUUID(),
+    name: ex.name,
+    category: ex.category,
+    default_unit: ex.default_unit,
+    sync_status: 'seed'
+  }));
+}
+
+function buildSeedGroups() {
+  return DEFAULT_GROUPS.map((g) => ({
+    id: null,
+    client_id: generateUUID(),
+    name: g.name,
+    exercises: [...g.exercises],
+    sort_order: g.sort_order,
+    sync_status: 'seed'
+  }));
+}
+
+function resetLocalDataForAccountSwitch() {
+  state.sets = [];
+  state.exercises = buildSeedExercises();
+  state.groups = buildSeedGroups();
+  state.prefs.activeGroupClientId = state.groups[0]?.client_id || '';
+  state.prefs.groupSelectedExercise = '';
+  saveLocalSets();
+  saveLocalExercises();
+  saveLocalGroups();
+  saveLocalPrefs();
+}
+
+function ensureLocalOwnerMatchesUser(userId) {
+  if (!userId) return;
+  const storedOwner = localStorage.getItem(STORAGE_KEYS.OWNER_UID);
+  if (storedOwner && storedOwner !== userId) {
+    // Cuenta distinta detectada en el mismo navegador: limpiar caché de la cuenta anterior
+    resetLocalDataForAccountSwitch();
+  }
+  localStorage.setItem(STORAGE_KEYS.OWNER_UID, userId);
+}
+
 function loadLocalState() {
   try {
     const savedPrefs = JSON.parse(localStorage.getItem(STORAGE_KEYS.PREFS) || 'null');
@@ -241,18 +284,11 @@ function loadLocalState() {
     if (Array.isArray(savedExercises) && savedExercises.length > 0) {
       state.exercises = savedExercises;
     } else {
-      state.exercises = DEFAULT_EXERCISES.map((ex) => ({
-        id: null,
-        client_id: generateUUID(),
-        name: ex.name,
-        category: ex.category,
-        default_unit: ex.default_unit,
-        sync_status: 'seed'
-      }));
+      state.exercises = buildSeedExercises();
       saveLocalExercises();
     }
   } catch (_) {
-    state.exercises = [];
+    state.exercises = buildSeedExercises();
   }
 
   try {
@@ -267,18 +303,11 @@ function loadLocalState() {
     if (Array.isArray(savedGroups) && savedGroups.length > 0) {
       state.groups = savedGroups;
     } else {
-      state.groups = DEFAULT_GROUPS.map((g) => ({
-        id: null,
-        client_id: generateUUID(),
-        name: g.name,
-        exercises: [...g.exercises],
-        sort_order: g.sort_order,
-        sync_status: 'seed'
-      }));
+      state.groups = buildSeedGroups();
       saveLocalGroups();
     }
   } catch (_) {
-    state.groups = [];
+    state.groups = buildSeedGroups();
   }
 
   const activeGroups = getActiveGroups();
@@ -347,7 +376,7 @@ async function initSupabase() {
 
   if (!state.isConfigured) {
     notice.innerHTML =
-      'CONFIG PENDIENTE: Abre <strong>app.js</strong> (líneas 4-5) y pega tu <strong>SUPABASE_URL</strong> y <strong>SUPABASE_ANON_KEY</strong>. Mientras tanto puedes probar todo en Modo Offline Local.';
+      'CONFIG PENDIENTE: Abre <strong>app.js</strong> (líneas 4-5) y pega tu <strong>SUPABASE_URL</strong> y <strong>SUPABASE_ANON_KEY</strong>.';
     notice.classList.remove('hidden');
     if (state.prefs.localMode) {
       enterLocalMode();
@@ -377,6 +406,7 @@ async function initSupabase() {
   state.supabase.auth.onAuthStateChange((_event, session) => {
     state.user = session?.user || null;
     if (state.user) {
+      ensureLocalOwnerMatchesUser(state.user.id);
       state.localMode = false;
       state.prefs.localMode = false;
       saveLocalPrefs();
@@ -393,6 +423,7 @@ async function initSupabase() {
     const { data } = await state.supabase.auth.getSession();
     if (data?.session?.user) {
       state.user = data.session.user;
+      ensureLocalOwnerMatchesUser(state.user.id);
       enterAppScreen();
       syncWithSupabase();
     } else if (state.prefs.localMode) {
@@ -429,6 +460,7 @@ function enterAppScreen() {
   document.getElementById('appScreen').classList.remove('hidden');
   document.getElementById('bottomNav').classList.remove('hidden');
   updateHeaderAuth();
+  updateTimerVisibility();
   refreshAllViews();
 }
 
@@ -438,7 +470,7 @@ function enterLocalMode() {
   saveLocalPrefs();
   enterAppScreen();
   updateSyncBadge();
-  showToast('MODO LOCAL ACTIVO // GUARDANDO EN LOCALSTORAGE');
+  showToast('MODO LOCAL ACTIVO');
 }
 
 function updateHeaderAuth() {
@@ -460,15 +492,15 @@ function updateHeaderAuth() {
 async function handleSignIn(event) {
   event.preventDefault();
   if (!state.isConfigured || !state.supabase) {
-    showAuthMessage('ERROR: Configura primero SUPABASE_URL y SUPABASE_ANON_KEY en app.js.');
+    showAuthMessage('ERROR: Configura SUPABASE_URL y SUPABASE_ANON_KEY en app.js.');
     return;
   }
   const email = document.getElementById('authEmail').value.trim();
   const password = document.getElementById('authPassword').value;
-  showAuthMessage('AUTENTICANDO EN SUPABASE...');
+  showAuthMessage('INICIANDO SESIÓN...');
   const { error } = await state.supabase.auth.signInWithPassword({ email, password });
   if (error) {
-    showAuthMessage(`ERROR AUTH: ${error.message}`);
+    showAuthMessage(`ERROR: ${error.message}`);
   } else {
     showAuthMessage('');
   }
@@ -476,42 +508,50 @@ async function handleSignIn(event) {
 
 async function handleSignUp() {
   if (!state.isConfigured || !state.supabase) {
-    showAuthMessage('ERROR: Configura primero SUPABASE_URL y SUPABASE_ANON_KEY en app.js.');
+    showAuthMessage('ERROR: Configura SUPABASE_URL y SUPABASE_ANON_KEY en app.js.');
     return;
   }
   const email = document.getElementById('authEmail').value.trim();
   const password = document.getElementById('authPassword').value;
   if (!email || password.length < 6) {
-    showAuthMessage('Ingresa correo válido y contraseña de mínimo 6 caracteres.');
+    showAuthMessage('Ingresa un correo válido y contraseña de mínimo 6 caracteres.');
     return;
   }
-  showAuthMessage('REGISTRANDO USUARIO...');
+  showAuthMessage('CREANDO CUENTA NUEVA...');
   const { data, error } = await state.supabase.auth.signUp({ email, password });
   if (error) {
-    showAuthMessage(`ERROR REGISTRO: ${error.message}`);
+    showAuthMessage(`ERROR: ${error.message}`);
     return;
   }
   if (data?.user && !data?.session) {
-    showAuthMessage('CUENTA CREADA. Revisa tu correo para confirmar (o desactiva Confirm Email en Supabase Auth).');
+    showAuthMessage('Cuenta creada. Revisa tu correo para confirmar o inicia sesión.');
   } else {
-    showAuthMessage('CUENTA CREADA Y SESIÓN INICIADA.');
+    showAuthMessage('Cuenta creada desde cero. Entrando...');
   }
 }
 
 async function handleLogout() {
+  const wasAuthenticatedUser = Boolean(state.user);
   if (state.user && state.supabase) {
     await state.supabase.auth.signOut();
   }
   state.user = null;
   state.localMode = false;
   state.prefs.localMode = false;
-  saveLocalPrefs();
+
+  if (wasAuthenticatedUser) {
+    localStorage.removeItem(STORAGE_KEYS.OWNER_UID);
+    resetLocalDataForAccountSwitch();
+  } else {
+    saveLocalPrefs();
+  }
+
   showAuthScreen();
   updateSyncBadge();
 }
 
 // ============================================================================
-// MOTOR DE SINCRONIZACIÓN OFFLINE-FIRST (EJERCICIOS, SERIES Y GRUPOS)
+// SINCRONIZACIÓN OFFLINE-FIRST (EJERCICIOS, SERIES Y GRUPOS)
 // ============================================================================
 function updateSyncBadge() {
   const el = document.getElementById('syncIndicator');
@@ -622,17 +662,14 @@ async function syncGroupsWithSupabase(userId) {
       saveLocalGroups();
     }
   } catch (grpErr) {
-    console.warn(
-      'Aviso: grupos operando en localStorage (ejecuta la tabla workout_groups en Supabase para sincronizarlos):',
-      grpErr.message
-    );
+    console.warn('Grupos operando en memoria local:', grpErr.message);
   }
 }
 
 async function syncWithSupabase(manual = false) {
   if (!state.isConfigured || !state.supabase || !state.user) {
     if (manual) {
-      showToast('SIN SESIÓN SUPABASE // DATOS GUARDADOS EN LOCALSTORAGE');
+      showToast('SIN SESIÓN // GUARDADO LOCAL');
     }
     updateSyncBadge();
     return;
@@ -640,7 +677,7 @@ async function syncWithSupabase(manual = false) {
 
   if (!navigator.onLine) {
     if (manual) {
-      showToast('SIN CONEXIÓN // SE SINCRONIZARÁ AL VOLVER A ESTAR ONLINE');
+      showToast('SIN CONEXIÓN // SE SINCRONIZARÁ AL CONECTAR');
     }
     updateSyncBadge();
     return;
@@ -866,12 +903,12 @@ async function syncWithSupabase(manual = false) {
     refreshAllViews();
 
     if (manual) {
-      showToast(`SINCRONIZACIÓN COMPLETA (${getActiveSets().length} SERIES)`);
+      showToast(`SINCRONIZADO (${getActiveSets().length} SERIES)`);
     }
   } catch (err) {
     console.error('Error sincronizando con Supabase:', err);
     if (manual) {
-      showToast(`ERROR SYNC: ${err.message || 'Revisa consola / schema.sql'}`);
+      showToast(`ERROR SYNC: ${err.message || 'Revisa consola'}`);
     }
   } finally {
     state.isSyncing = false;
@@ -891,7 +928,7 @@ function sortSetsChronologically(list) {
 }
 
 // ============================================================================
-// PESTAÑA 1 (IZQUIERDA): ANALÍTICA POR CATEGORÍAS Y EJERCICIOS
+// PESTAÑA 1 (IZQUIERDA): AVANCES POR CATEGORÍA Y RECOMENDACIONES
 // ============================================================================
 function isHighRepExercise(name, category) {
   const cat = (category || '').toLowerCase();
@@ -913,8 +950,8 @@ function buildExerciseInsight(exName, category, setsForEx, todayIso) {
       daysSince: null,
       status: 'lag',
       prRatio: 0,
-      lastLabel: 'Sin sesiones registradas',
-      recommendation: 'SIN HISTORIAL: realiza 3 series moderadas (8-12 reps) para fijar tu marca base.'
+      lastLabel: 'Sin sesiones previas',
+      recommendation: 'Realiza 3 series moderadas (8-12 reps) para establecer tu primera marca.'
     };
   }
 
@@ -984,21 +1021,21 @@ function buildExerciseInsight(exName, category, setsForEx, todayIso) {
 
   let recommendation = '';
   if (isFreqLag && isPerfLag) {
-    recommendation = `RETRASO (${daysSince}d sin entrenar y ${formatSignedPct(recentPct)}): retoma controlado con ${formatNumber(top.weight)} ${unit} × ${Math.max(6, top.reps)} reps.`;
+    recommendation = `Retraso (${daysSince} días sin hacerlo): retoma suave con ${formatNumber(top.weight)} ${unit} × ${Math.max(6, top.reps)} reps.`;
   } else if (isFreqLag) {
-    recommendation = `RETRASO DE FRECUENCIA (${daysSince}d): priorízalo esta semana manteniendo ${formatNumber(top.weight)} ${unit}.`;
+    recommendation = `Llevas ${daysSince} días sin entrenarlo: inclúyelo esta semana manteniendo ${formatNumber(top.weight)} ${unit}.`;
   } else if (isPerfLag) {
-    recommendation = `RETROCESO RECIENTE (${formatSignedPct(recentPct)}): consolida técnica/descanso en ${formatNumber(top.weight)} ${unit} antes de subir peso.`;
+    recommendation = `Bajó ${formatSignedPct(recentPct)} reciente: mantén ${formatNumber(top.weight)} ${unit} cuidando descanso y técnica.`;
   } else if (Number(top.reps) >= repCeiling) {
-    recommendation = `SUBIR PESO: lograste ${formatNumber(top.weight)} ${unit} × ${top.reps} reps; prueba subir +${weightStepRec} ${unit}.`;
+    recommendation = `¡Listo para subir! Lograste ${formatNumber(top.weight)} ${unit} × ${top.reps} reps; prueba +${weightStepRec} ${unit}.`;
   } else if (recentPct >= 1.5) {
-    recommendation = `EN AVANCE (${formatSignedPct(recentPct)}): mantén ${formatNumber(top.weight)} ${unit} y busca ${Number(top.reps) + 1} reps en serie principal.`;
+    recommendation = `En buen avance (${formatSignedPct(recentPct)}): mantén ${formatNumber(top.weight)} ${unit} y busca ${Number(top.reps) + 1} reps.`;
   } else {
-    recommendation = `ESTABLE: busca +1 rep sobre ${formatNumber(top.weight)} ${unit} × ${top.reps} (meta ${Number(top.reps) + 1} reps) para romper meseta.`;
+    recommendation = `Estable: intenta sacar ${Number(top.reps) + 1} reps con ${formatNumber(top.weight)} ${unit}.`;
   }
 
   if (lastSess.lastComment) {
-    recommendation += ` [Nota previa: "${lastSess.lastComment}"]`;
+    recommendation += ` (Nota: "${lastSess.lastComment}")`;
   }
 
   return {
@@ -1011,7 +1048,7 @@ function buildExerciseInsight(exName, category, setsForEx, todayIso) {
     daysSince,
     status,
     prRatio,
-    lastLabel: `Últ [${lastSess.date}]: ${formatNumber(top.weight)} ${unit} × ${top.reps} · PR: ${formatNumber(allTimeMaxWeight)} ${unit}`,
+    lastLabel: `Última: ${formatNumber(top.weight)} ${unit} × ${top.reps} (${lastSess.date}) · Récord: ${formatNumber(allTimeMaxWeight)} ${unit}`,
     recommendation
   };
 }
@@ -1063,12 +1100,12 @@ function renderSummaryColumn() {
       ? trainedInsights.reduce((acc, i) => acc + i.totalPct, 0) / trainedInsights.length
       : 0;
 
-  globalBadge.textContent = `GLOBAL ${formatSignedPct(globalAvgTotal)}`;
+  globalBadge.textContent = `TOTAL ${formatSignedPct(globalAvgTotal)}`;
 
   kpiStrip.innerHTML = `
     <div class="summary-kpi-box">
       <span class="summary-kpi-num">${upCount}</span>
-      <span class="summary-kpi-lbl">EN AVANCE</span>
+      <span class="summary-kpi-lbl">SUBIENDO</span>
     </div>
     <div class="summary-kpi-box">
       <span class="summary-kpi-num">${steadyCount}</span>
@@ -1121,12 +1158,12 @@ function renderSummaryColumn() {
     const arrow = isExpanded ? '[-]' : '[+]';
     const lastTrainedText =
       minDays === null
-        ? 'SIN SESIONES'
+        ? 'Sin entrenar'
         : minDays === 0
-          ? 'ENTRENADO HOY'
+          ? 'Entrenado hoy'
           : minDays >= 10
-            ? `RETRASO: HACE ${minDays}D`
-            : `HACE ${minDays}D`;
+            ? `Hace ${minDays} días (retraso)`
+            : `Hace ${minDays} días`;
 
     const exercisesHtml = isExpanded
       ? `<div class="cat-exercises-body">
@@ -1140,8 +1177,8 @@ function renderSummaryColumn() {
                   ? `AVANCE ${formatSignedPct(ex.recentPct)}`
                   : ex.status === 'lag'
                     ? ex.daysSince !== null && ex.daysSince >= 10
-                      ? `RETRASO ${ex.daysSince}D (${formatSignedPct(ex.recentPct)})`
-                      : `RETROCESO ${formatSignedPct(ex.recentPct)}`
+                      ? `RETRASO ${ex.daysSince}D`
+                      : `BAJÓ ${formatSignedPct(ex.recentPct)}`
                     : `ESTABLE ${formatSignedPct(ex.recentPct)}`;
 
               return `
@@ -1149,18 +1186,17 @@ function renderSummaryColumn() {
                   <div class="ex-insight-top">
                     <span class="ex-insight-name">${escapeHtml(ex.name)}</span>
                     <button type="button" class="ex-load-btn" data-load-today="${escapeHtml(ex.name)}">
-                      USAR EN HOY &gt;
+                      CARGAR &gt;
                     </button>
                   </div>
                   <div class="ex-insight-metrics">
                     <span class="delta-badge ${exBadgeClass}">${escapeHtml(statusTag)}</span>
-                    <span>ACUM: <strong>${formatSignedPct(ex.totalPct)}</strong></span>
-                    <span>SESIONES: <strong>${ex.sessionsCount}</strong></span>
+                    <span>Total: <strong>${formatSignedPct(ex.totalPct)}</strong></span>
                   </div>
                   <div class="ex-insight-metrics">
                     <span>${escapeHtml(ex.lastLabel)}</span>
                   </div>
-                  <div class="crt-meter-track" title="${ex.prRatio}% respecto a tu mejor 1RM histórico">
+                  <div class="crt-meter-track" style="margin-top: 8px">
                     <div class="crt-meter-fill" style="width: ${ex.prRatio}%"></div>
                   </div>
                   <div class="ex-insight-rec">${escapeHtml(ex.recommendation)}</div>
@@ -1176,11 +1212,9 @@ function renderSummaryColumn() {
         <button type="button" class="cat-summary-header" data-toggle-cat="${escapeHtml(cat)}">
           <div class="cat-summary-title-wrap">
             <span class="cat-summary-name">${arrow} ${escapeHtml(cat.toUpperCase())} (${catList.length})</span>
-            <span class="cat-summary-sub">${escapeHtml(lastTrainedText)} · ACUM ${formatSignedPct(avgTotal)}</span>
+            <span class="cat-summary-sub">${escapeHtml(lastTrainedText)} · Avance total ${formatSignedPct(avgTotal)}</span>
           </div>
-          <div class="cat-summary-badges">
-            <span class="delta-badge ${badgeClass}">REC ${formatSignedPct(avgRecent)}</span>
-          </div>
+          <span class="delta-badge ${badgeClass}">${formatSignedPct(avgRecent)}</span>
         </button>
         ${exercisesHtml}
       </div>
@@ -1194,7 +1228,10 @@ function renderSummaryColumn() {
 }
 
 // ============================================================================
-// PESTAÑA 2 (NUEVA): GRUPOS + REGISTRO INTEGRADO + ESTADO SEMANAL LUN-DOM
+// PESTAÑA 2 "GRUPOS":
+//   BLOQUE 1: Seleccionar grupo + registrar serie en la misma tarjeta (Lun-Dom HECHO)
+//   BLOQUE 2: Historial de ejercicios SOLO del día de hoy
+//   BLOQUE 3: Crear / editar otro grupo
 // ============================================================================
 function getWeekSetCountsByExercise(referenceIsoDate) {
   const { mondayIso, sundayIso } = getCalendarWeekBounds(referenceIsoDate);
@@ -1213,11 +1250,12 @@ function renderGroupsTab() {
   const badgeEl = document.getElementById('groupWeekBadge');
   const weekBanner = document.getElementById('weekWindowBanner');
   const progressBar = document.getElementById('groupWeekProgressBar');
+  const loggerZone = document.getElementById('groupInlineLogger');
   if (!select || !listEl) return;
 
-  const refDate = document.getElementById('grpWorkoutDate').value || getLocalISODate();
-  const { mondayIso, sundayIso, weekCounts } = getWeekSetCountsByExercise(refDate);
-  weekBanner.textContent = `SEMANA CALENDARIO: LUN ${mondayIso} AL DOM ${sundayIso}`;
+  const todayIso = getLocalISODate();
+  const { mondayIso, sundayIso, weekCounts } = getWeekSetCountsByExercise(todayIso);
+  weekBanner.textContent = `Semana actual: Lunes ${mondayIso} al Domingo ${sundayIso}`;
 
   const groups = getActiveGroups();
   if (!groups.some((g) => g.client_id === state.prefs.activeGroupClientId)) {
@@ -1225,12 +1263,13 @@ function renderGroupsTab() {
   }
 
   if (groups.length === 0) {
-    select.innerHTML = '<option value="">-- CREA TU PRIMER GRUPO ABAJO --</option>';
+    select.innerHTML = '<option value="">-- CREA UN GRUPO MÁS ABAJO --</option>';
     badgeEl.textContent = '0/0 HECHOS';
     progressBar.style.width = '0%';
     listEl.innerHTML =
-      '<div class="empty-state">AÚN NO HAY GRUPOS. CREA TU RUTINA (MARTES, MIÉRCOLES, ETC.) EN EL PANEL DE ABAJO.</div>';
-    renderGroupWorkoutLogger(null, weekCounts);
+      '<div class="empty-state">AÚN NO HAY GRUPOS. BAJA A LA SECCIÓN 3 PARA CREAR TU PRIMER GRUPO.</div>';
+    loggerZone.classList.add('hidden');
+    renderGroupsTodayOnlyHistory();
     return;
   }
 
@@ -1243,7 +1282,6 @@ function renderGroupsTab() {
 
   const activeGroup = groups.find((g) => g.client_id === state.prefs.activeGroupClientId) || groups[0];
 
-  // Si el ejercicio seleccionado del grupo no pertenece a este grupo, elegir el primer PENDIENTE de la semana
   if (
     activeGroup.exercises.length > 0 &&
     !activeGroup.exercises.includes(state.prefs.groupSelectedExercise)
@@ -1265,33 +1303,30 @@ function renderGroupsTab() {
 
   if (totalEx === 0) {
     listEl.innerHTML =
-      '<div class="empty-state">ESTE GRUPO NO TIENE EJERCICIOS. PULSA &laquo;EDIT&raquo; PARA AGREGARLOS.</div>';
-    renderGroupWorkoutLogger(activeGroup, weekCounts);
+      '<div class="empty-state">ESTE GRUPO NO TIENE EJERCICIOS. PULSA &laquo;EDITAR&raquo; ARRIBA.</div>';
+    loggerZone.classList.add('hidden');
+    renderGroupsTodayOnlyHistory();
     return;
   }
+
+  loggerZone.classList.remove('hidden');
 
   listEl.innerHTML = activeGroup.exercises
     .map((exName, idx) => {
       const weekSets = weekCounts.get(exName) || 0;
       const isDoneWeek = weekSets > 0;
       const isSelectedNow = state.prefs.groupSelectedExercise === exName;
-      const exObj = state.exercises.find((e) => e.name === exName);
-      const cat = exObj?.category || 'Other';
       const lastSet = getLastRecordedSet(exName);
       const lastInfo = lastSet
-        ? `Últ: ${formatNumber(lastSet.weight)} ${normalizeUnit(lastSet.weight_unit).toUpperCase()} × ${lastSet.reps}`
+        ? `Última vez: ${formatNumber(lastSet.weight)} ${normalizeUnit(lastSet.weight_unit).toUpperCase()} × ${lastSet.reps}`
         : 'Sin registro previo';
 
-      const btnClasses = [
-        'group-ex-btn',
-        isSelectedNow ? 'selected-now' : '',
-        isDoneWeek ? 'done-today' : ''
-      ]
+      const btnClasses = ['group-ex-btn', isSelectedNow ? 'selected-now' : '']
         .filter(Boolean)
         .join(' ');
 
       const statusHtml = isDoneWeek
-        ? `<span class="group-ex-status done">&#10003; HECHO (${weekSets}S)</span>`
+        ? `<span class="group-ex-status done">&#10003; HECHO</span>`
         : '<span class="group-ex-status">PENDIENTE</span>';
 
       const orderStr = String(idx + 1).padStart(2, '0');
@@ -1299,7 +1334,7 @@ function renderGroupsTab() {
         <button type="button" class="${btnClasses}" data-grp-pick-ex="${escapeHtml(exName)}">
           <div class="group-ex-info">
             <span class="group-ex-title">${orderStr}. ${escapeHtml(exName)}</span>
-            <span class="group-ex-sub">${escapeHtml(cat.toUpperCase())} · ${escapeHtml(lastInfo)}</span>
+            <span class="group-ex-sub">${escapeHtml(lastInfo)}</span>
           </div>
           ${statusHtml}
         </button>
@@ -1307,7 +1342,8 @@ function renderGroupsTab() {
     })
     .join('');
 
-  renderGroupWorkoutLogger(activeGroup, weekCounts);
+  renderGroupInlineLogger(activeGroup, weekCounts);
+  renderGroupsTodayOnlyHistory();
 }
 
 function preloadGroupExerciseInputs(exName) {
@@ -1324,29 +1360,12 @@ function preloadGroupExerciseInputs(exName) {
   }
 }
 
-function renderGroupWorkoutLogger(activeGroup, weekCounts) {
+function renderGroupInlineLogger(activeGroup, weekCounts) {
   const stepBadge = document.getElementById('grpLoggerStepBadge');
-  const catEl = document.getElementById('grpActiveExCategory');
   const nameEl = document.getElementById('grpActiveExName');
   const statusEl = document.getElementById('grpActiveWeekStatus');
   const lastBanner = document.getElementById('grpLastSetBanner');
   const recBanner = document.getElementById('grpRecommendationBanner');
-  const setsTitle = document.getElementById('grpExerciseSetsTitle');
-  const setsCountEl = document.getElementById('grpExerciseSetsCount');
-  const setsListEl = document.getElementById('grpCurrentExerciseSetsList');
-
-  if (!activeGroup || activeGroup.exercises.length === 0 || !state.prefs.groupSelectedExercise) {
-    stepBadge.textContent = '0/0';
-    catEl.textContent = 'SIN GRUPO';
-    nameEl.textContent = 'SELECCIONA O CREA UN GRUPO';
-    statusEl.textContent = 'PENDIENTE';
-    statusEl.classList.remove('done');
-    lastBanner.textContent = 'ÚLTIMO REGISTRO: --';
-    recBanner.textContent = 'SELECCIONA UN GRUPO A LA IZQUIERDA PARA COMENZAR A LLENAR SERIES.';
-    setsCountEl.textContent = '0 SERIES';
-    setsListEl.innerHTML = '<div class="empty-state">SIN EJERCICIO SELECCIONADO.</div>';
-    return;
-  }
 
   const exName = state.prefs.groupSelectedExercise;
   const idx = activeGroup.exercises.indexOf(exName);
@@ -1355,8 +1374,7 @@ function renderGroupWorkoutLogger(activeGroup, weekCounts) {
   const weekSets = weekCounts.get(exName) || 0;
   const isDoneWeek = weekSets > 0;
 
-  stepBadge.textContent = `EJ ${idx + 1}/${activeGroup.exercises.length}`;
-  catEl.textContent = `${activeGroup.name.split('—')[0].trim().toUpperCase()} // ${cat.toUpperCase()}`;
+  stepBadge.textContent = `EJERCICIO ${idx + 1} DE ${activeGroup.exercises.length} · ${cat.toUpperCase()}`;
   nameEl.textContent = exName;
   statusEl.textContent = isDoneWeek
     ? `HECHO ESTA SEMANA (${weekSets} SERIES)`
@@ -1365,40 +1383,43 @@ function renderGroupWorkoutLogger(activeGroup, weekCounts) {
 
   const lastSet = getLastRecordedSet(exName);
   if (lastSet) {
-    const notePart = lastSet.comment ? ` // "${lastSet.comment}"` : '';
-    lastBanner.textContent = `ÚLTIMA SERIE [${lastSet.workout_date}]: ${formatNumber(lastSet.weight)} ${normalizeUnit(lastSet.weight_unit).toUpperCase()} × ${lastSet.reps} REPS${notePart}`;
+    const notePart = lastSet.comment ? ` — "${lastSet.comment}"` : '';
+    lastBanner.textContent = `Última vez (${lastSet.workout_date}): ${formatNumber(lastSet.weight)} ${normalizeUnit(lastSet.weight_unit).toUpperCase()} × ${lastSet.reps} reps${notePart}`;
   } else {
-    lastBanner.textContent = `ÚLTIMO REGISTRO [${exName.toUpperCase()}]: SIN SERIES PREVIAS`;
+    lastBanner.textContent = 'Última vez: aún no tienes series registradas en este ejercicio.';
   }
 
   const insight = getInsightForSingleExercise(exName);
   recBanner.textContent = insight.recommendation;
-
-  // Series registradas de este ejercicio en la fecha activa
-  const targetDate = document.getElementById('grpWorkoutDate').value || getLocalISODate();
-  const todayExSets = sortSetsChronologically(
-    getActiveSets().filter((s) => s.workout_date === targetDate && s.exercise_name === exName)
-  );
-
-  setsTitle.textContent = `SERIES DE ${exName.toUpperCase()} (${targetDate})`;
-  setsCountEl.textContent = `${todayExSets.length} SERIES`;
-
-  if (todayExSets.length === 0) {
-    setsListEl.innerHTML =
-      '<div class="empty-state">AÚN NO REGISTRAS SERIES DE ESTE EJERCICIO EN ESTA FECHA.</div>';
-  } else {
-    setsListEl.innerHTML = `
-      <div class="group-card">
-        ${todayExSets.map((s, i) => renderSetRowHtml(s, i + 1)).join('')}
-      </div>
-    `;
-  }
 }
 
-function selectExerciseInGroupTab(exName, scrollOnMobile = false) {
+function renderGroupsTodayOnlyHistory() {
+  const todayIso = getLocalISODate();
+  const titleEl = document.getElementById('grpTodayLogTitle');
+  const countEl = document.getElementById('grpTodayLogCount');
+  const listEl = document.getElementById('grpTodayOnlySetsList');
+  if (!listEl) return;
+
+  titleEl.textContent = `2. ENTRENAMIENTO DE HOY (${todayIso})`;
+
+  const todaySets = sortSetsChronologically(
+    getActiveSets().filter((s) => s.workout_date === todayIso)
+  );
+  const totalVol = todaySets.reduce((acc, s) => acc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0);
+  countEl.textContent = `${todaySets.length} SERIES · VOL ${formatNumber(totalVol, 0)}`;
+
+  if (todaySets.length === 0) {
+    listEl.innerHTML =
+      '<div class="empty-state">AÚN NO LLEVAS SERIES REGISTRADAS EL DÍA DE HOY.</div>';
+    return;
+  }
+
+  listEl.innerHTML = buildGroupedSetsCardsHtml(todaySets);
+}
+
+function selectExerciseInGroupTab(exName, scrollToLogger = false) {
   if (!exName) return;
   state.prefs.groupSelectedExercise = exName;
-  // También mantener sincronizado el selector de Hoy por comodidad
   state.prefs.selectedExerciseName = exName;
   saveLocalPrefs();
 
@@ -1406,9 +1427,9 @@ function selectExerciseInGroupTab(exName, scrollOnMobile = false) {
   renderGroupsTab();
   renderExerciseSelect();
 
-  if (scrollOnMobile && window.innerWidth < 860) {
-    const panel = document.getElementById('groupWorkoutPanel');
-    if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (scrollToLogger) {
+    const zone = document.getElementById('groupInlineLogger');
+    if (zone) zone.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 }
 
@@ -1428,8 +1449,7 @@ function jumpToNextPendingGroupExercise() {
   const activeGroup = groups.find((g) => g.client_id === state.prefs.activeGroupClientId);
   if (!activeGroup || activeGroup.exercises.length === 0) return;
 
-  const refDate = document.getElementById('grpWorkoutDate').value || getLocalISODate();
-  const { weekCounts } = getWeekSetCountsByExercise(refDate);
+  const { weekCounts } = getWeekSetCountsByExercise(getLocalISODate());
   const list = activeGroup.exercises;
   const currIdx = Math.max(0, list.indexOf(state.prefs.groupSelectedExercise));
 
@@ -1451,11 +1471,11 @@ function handleSaveGroupSet() {
   const exName = state.prefs.groupSelectedExercise;
 
   if (!activeGroup || !exName) {
-    showToast('SELECCIONA UN GRUPO Y UN EJERCICIO PRIMERO');
+    showToast('ELIGE UN GRUPO Y UN EJERCICIO PRIMERO');
     return;
   }
 
-  const workoutDate = document.getElementById('grpWorkoutDate').value || getLocalISODate();
+  const workoutDate = getLocalISODate();
   const weight = Math.max(0, parseFloat(document.getElementById('grpWeightInput').value) || 0);
   const reps = Math.max(0, parseInt(document.getElementById('grpRepsInput').value, 10) || 0);
   const comment = document.getElementById('grpCommentInput').value.trim();
@@ -1470,7 +1490,7 @@ function handleSaveGroupSet() {
   });
 }
 
-// Constructor / Editor de Grupos
+// Constructor de grupos (Bloque 3)
 function renderGroupBuilderPickers() {
   populateExerciseFilterSelects('groupAddCategoryFilter', 'groupExercisePicker');
   renderGroupDraftList();
@@ -1485,7 +1505,7 @@ function renderGroupDraftList() {
 
   if (state.groupDraftExercises.length === 0) {
     listEl.innerHTML =
-      '<div class="empty-state">ELIGE EJERCICIOS Y PULSA &laquo;+ AÑADIR&raquo; PARA ARMAR EL GRUPO.</div>';
+      '<div class="empty-state">ELIGE UN EJERCICIO ARRIBA Y PULSA &laquo;+ AÑADIR&raquo;.</div>';
     return;
   }
 
@@ -1507,7 +1527,7 @@ function renderGroupDraftList() {
 
 function resetGroupBuilder() {
   document.getElementById('editingGroupClientId').value = '';
-  document.getElementById('groupBuilderTitle').textContent = 'CREAR GRUPO // MARTES, MIÉRCOLES...';
+  document.getElementById('groupBuilderTitle').textContent = '3. CREAR NUEVO GRUPO';
   document.getElementById('groupNameInput').value = '';
   document.getElementById('btnDeleteGroup').classList.add('hidden');
   state.groupDraftExercises = [];
@@ -1517,23 +1537,25 @@ function resetGroupBuilder() {
 function loadGroupIntoBuilder(clientId) {
   const grp = getActiveGroups().find((g) => g.client_id === clientId);
   if (!grp) {
-    showToast('SELECCIONA PRIMERO UN GRUPO PARA EDITAR');
+    showToast('SELECCIONA UN GRUPO PARA EDITAR');
     return;
   }
   document.getElementById('editingGroupClientId').value = grp.client_id;
-  document.getElementById('groupBuilderTitle').textContent = 'EDITAR GRUPO SELECCIONADO';
+  document.getElementById('groupBuilderTitle').textContent = '3. EDITANDO GRUPO ACTUAL';
   document.getElementById('groupNameInput').value = grp.name;
   document.getElementById('btnDeleteGroup').classList.remove('hidden');
   state.groupDraftExercises = [...grp.exercises];
   renderGroupDraftList();
-  document.getElementById('groupNameInput').focus();
+
+  const box = document.getElementById('groupBuilderBox');
+  if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function addPickedExerciseToDraft() {
   const exName = document.getElementById('groupExercisePicker').value;
   if (!exName) return;
   if (state.groupDraftExercises.includes(exName)) {
-    showToast('ESE EJERCICIO YA ESTÁ EN EL GRUPO');
+    showToast('YA ESTÁ EN LA LISTA DEL GRUPO');
     return;
   }
   state.groupDraftExercises.push(exName);
@@ -1545,11 +1567,11 @@ function saveGroupFromBuilder() {
   const editingId = document.getElementById('editingGroupClientId').value;
 
   if (!name) {
-    showToast('ESCRIBE UN NOMBRE PARA EL GRUPO (EJ. MIÉRCOLES - PIERNA)');
+    showToast('PONLE UN NOMBRE AL GRUPO (EJ. MIÉRCOLES)');
     return;
   }
   if (state.groupDraftExercises.length === 0) {
-    showToast('AGREGA AL MENOS 1 EJERCICIO AL GRUPO');
+    showToast('AÑADE AL MENOS 1 EJERCICIO AL GRUPO');
     return;
   }
 
@@ -1584,6 +1606,7 @@ function saveGroupFromBuilder() {
   renderGroupsTab();
   updateSyncBadge();
   showToast(`GRUPO GUARDADO: ${name.toUpperCase()}`);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
   syncWithSupabase(false);
 }
 
@@ -1614,7 +1637,7 @@ function deleteEditingGroup() {
 }
 
 // ============================================================================
-// PESTAÑA 1 (DERECHA - "LO DE HOY") Y GUARDADO COMPARTIDO DE SERIES
+// PESTAÑA 1 (DERECHA - REGISTRO LIBRE) Y GUARDADO COMPARTIDO DE SERIES
 // ============================================================================
 function selectExerciseInTodayPanel(exName) {
   if (!exName) return;
@@ -1628,10 +1651,10 @@ function selectExerciseInTodayPanel(exName) {
   renderCategoryPills();
   renderExerciseSelect();
 
-  if (window.innerWidth < 860) {
+  if (window.innerWidth < 880) {
     switchMobileResumenCol('colToday');
   }
-  showToast(`CARGADO EN HOY: ${exName.toUpperCase()}`);
+  showToast(`CARGADO: ${exName.toUpperCase()}`);
 }
 
 function switchMobileResumenCol(colId) {
@@ -1643,16 +1666,6 @@ function switchMobileResumenCol(colId) {
   document.querySelectorAll('.mobile-col-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.col === colId);
   });
-}
-
-function syncWorkoutDateInputs(isoDate) {
-  const clean = isoDate || getLocalISODate();
-  const d1 = document.getElementById('workoutDate');
-  const d2 = document.getElementById('grpWorkoutDate');
-  if (d1) d1.value = clean;
-  if (d2) d2.value = clean;
-  renderTodaySession();
-  renderGroupsTab();
 }
 
 function getCategories() {
@@ -1726,7 +1739,7 @@ function preloadLastSetForSelectedExercise() {
   const exName = document.getElementById('exerciseSelect').value;
   const banner = document.getElementById('lastSetBanner');
   if (!exName) {
-    banner.textContent = 'ÚLTIMO REGISTRO: SELECCIONA UN EJERCICIO';
+    banner.textContent = 'ÚLTIMA VEZ: SELECCIONA UN EJERCICIO';
     return;
   }
 
@@ -1734,7 +1747,7 @@ function preloadLastSetForSelectedExercise() {
   const exObj = state.exercises.find((e) => e.name === exName);
 
   if (!lastSet) {
-    banner.textContent = `ÚLTIMO REGISTRO [${exName.toUpperCase()}]: SIN SERIES PREVIAS`;
+    banner.textContent = `ÚLTIMA VEZ (${exName}): SIN SERIES PREVIAS`;
     if (exObj) {
       setWeightUnitUI(normalizeUnit(exObj.default_unit));
     }
@@ -1745,8 +1758,8 @@ function preloadLastSetForSelectedExercise() {
   document.getElementById('repsInput').value = String(lastSet.reps);
   setWeightUnitUI(normalizeUnit(lastSet.weight_unit));
 
-  const noteSnippet = lastSet.comment ? ` // "${lastSet.comment}"` : '';
-  banner.textContent = `ÚLTIMA SERIE [${lastSet.workout_date}]: ${formatNumber(lastSet.weight)} ${lastSet.weight_unit.toUpperCase()} × ${lastSet.reps} REPS${noteSnippet}`;
+  const noteSnippet = lastSet.comment ? ` — "${lastSet.comment}"` : '';
+  banner.textContent = `Última vez (${lastSet.workout_date}): ${formatNumber(lastSet.weight)} ${lastSet.weight_unit.toUpperCase()} × ${lastSet.reps} reps${noteSnippet}`;
 }
 
 function setWeightUnitUI(unit) {
@@ -1802,7 +1815,6 @@ function recordWorkoutSet({ exName, workoutDate, weight, reps, comment, clearCom
     updated_at: nowIso
   };
 
-  // 1. Offline-first: guardar primero en localStorage
   state.sets.push(newSet);
   state.sets = sortSetsChronologically(state.sets);
   saveLocalSets();
@@ -1825,21 +1837,19 @@ function recordWorkoutSet({ exName, workoutDate, weight, reps, comment, clearCom
   }
   updateSyncBadge();
 
-  showToast(`SERIE GUARDADA: ${exName.toUpperCase()} (${formatNumber(weight)} ${unit.toUpperCase()} × ${reps})`);
+  showToast(`GUARDADO: ${formatNumber(weight)} ${unit.toUpperCase()} × ${reps}`);
 
-  // 2. Auto-iniciar cronómetro de descanso
   if (document.getElementById('autoStartTimer').checked) {
     resetAndStartTimer();
   }
 
-  // 3. Sincronizar con Supabase por upsert
   syncWithSupabase(false);
 }
 
 function handleSaveTodaySet() {
   const exName = document.getElementById('exerciseSelect').value;
   if (!exName) {
-    showToast('SELECCIONA O CREA UN EJERCICIO PRIMERO');
+    showToast('SELECCIONA UN EJERCICIO PRIMERO');
     return;
   }
 
@@ -1858,31 +1868,10 @@ function handleSaveTodaySet() {
   });
 }
 
-function renderTodaySession() {
-  const targetDate = document.getElementById('workoutDate').value || getLocalISODate();
-  const titleEl = document.getElementById('todaySessionTitle');
-  const summaryEl = document.getElementById('todaySessionSummary');
-  const container = document.getElementById('todaySetsList');
-
-  const isToday = targetDate === getLocalISODate();
-  titleEl.textContent = isToday ? `SESIÓN DE HOY (${targetDate})` : `SESIÓN (${targetDate})`;
-
-  const daySets = sortSetsChronologically(
-    getActiveSets().filter((s) => s.workout_date === targetDate)
-  );
-
-  const totalVolume = daySets.reduce((acc, s) => acc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0);
-  summaryEl.textContent = `${daySets.length} SERIES // VOL: ${formatNumber(totalVolume, 0)}`;
-
-  if (daySets.length === 0) {
-    container.innerHTML =
-      '<div class="empty-state">SIN SERIES REGISTRADAS EN ESTA FECHA.<br>USA ESTE PANEL O VE A LA PESTAÑA &laquo;GRUPOS&raquo;.</div>';
-    return;
-  }
-
+function buildGroupedSetsCardsHtml(setsList) {
   const groups = [];
   const groupMap = new Map();
-  daySets.forEach((s) => {
+  setsList.forEach((s) => {
     if (!groupMap.has(s.exercise_name)) {
       const grp = {
         exercise_name: s.exercise_name,
@@ -1895,20 +1884,45 @@ function renderTodaySession() {
     groupMap.get(s.exercise_name).sets.push(s);
   });
 
-  container.innerHTML = groups
+  return groups
     .map((grp) => {
       const rowsHtml = grp.sets.map((s, idx) => renderSetRowHtml(s, idx + 1)).join('');
       return `
         <div class="group-card">
           <div class="group-card-head">
             <span class="group-title">${escapeHtml(grp.exercise_name)}</span>
-            <span class="group-meta">${escapeHtml(grp.category.toUpperCase())} · ${grp.sets.length} S</span>
+            <span class="group-meta">${escapeHtml(grp.category.toUpperCase())} · ${grp.sets.length} SERIES</span>
           </div>
           ${rowsHtml}
         </div>
       `;
     })
     .join('');
+}
+
+function renderTodaySession() {
+  const targetDate = document.getElementById('workoutDate').value || getLocalISODate();
+  const titleEl = document.getElementById('todaySessionTitle');
+  const summaryEl = document.getElementById('todaySessionSummary');
+  const container = document.getElementById('todaySetsList');
+
+  const isToday = targetDate === getLocalISODate();
+  titleEl.textContent = isToday ? `SERIES DE HOY (${targetDate})` : `SERIES (${targetDate})`;
+
+  const daySets = sortSetsChronologically(
+    getActiveSets().filter((s) => s.workout_date === targetDate)
+  );
+
+  const totalVolume = daySets.reduce((acc, s) => acc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0);
+  summaryEl.textContent = `${daySets.length} SERIES · VOL ${formatNumber(totalVolume, 0)}`;
+
+  if (daySets.length === 0) {
+    container.innerHTML =
+      '<div class="empty-state">SIN SERIES REGISTRADAS EN ESTA FECHA.</div>';
+    return;
+  }
+
+  container.innerHTML = buildGroupedSetsCardsHtml(daySets);
 }
 
 function renderSetRowHtml(s, indexNum) {
@@ -1943,6 +1957,14 @@ function renderSetRowHtml(s, indexNum) {
 // ============================================================================
 // CRONÓMETRO DE DESCANSO + WEB AUDIO API BEEP + VIBRACIÓN ANDROID
 // ============================================================================
+function updateTimerVisibility() {
+  const timerBox = document.getElementById('timerBar');
+  if (!timerBox) return;
+  const isTrainingView = state.activeViewId === 'viewToday' || state.activeViewId === 'viewGroups';
+  timerBox.classList.toggle('hidden', !isTrainingView && !state.timer.running);
+  timerBox.classList.toggle('wide-timer', state.activeViewId === 'viewToday');
+}
+
 function unlockAudioContext() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1954,7 +1976,7 @@ function unlockAudioContext() {
       state.audioCtx.resume();
     }
   } catch (_) {
-    // Algunos navegadores restringen AudioContext sin gesto
+    // Ignorar restricción sin gesto
   }
 }
 
@@ -2008,6 +2030,7 @@ function updateTimerDisplay() {
   display.textContent = formatTimerMMSS(state.timer.remainingMs);
   display.classList.toggle('timer-running', state.timer.running);
   toggleBtn.textContent = state.timer.running ? 'PAUSAR' : 'INICIAR';
+  updateTimerVisibility();
 }
 
 function setTimerDuration(seconds) {
@@ -2064,7 +2087,7 @@ function toggleTimer() {
       updateTimerDisplay();
       display.classList.add('timer-done');
       playCrtBeep();
-      showToast('¡TIEMPO DE DESCANSO TERMINADO!');
+      showToast('¡DESCANSO TERMINADO!');
       return;
     }
     state.timer.remainingMs = left;
@@ -2089,7 +2112,7 @@ function adjustActiveTimerSeconds(deltaSec) {
 }
 
 // ============================================================================
-// PESTAÑA 3 "HISTORIAL": POR FECHA / POR EJERCICIO + EDICIÓN Y BORRADO
+// PESTAÑA 3 "HISTORIAL" + EDICIÓN Y BORRADO
 // ============================================================================
 function populateExerciseFilterSelects(catSelectId, exSelectId) {
   const catSelect = document.getElementById(catSelectId);
@@ -2150,7 +2173,7 @@ function renderHistoryView() {
 
   if (activeSets.length === 0) {
     statsBar.innerHTML = '<span>SERIES TOTALES: <strong>0</strong></span>';
-    container.innerHTML = '<div class="empty-state">NO HAY SERIES EN EL HISTORIAL TODAVÍA.</div>';
+    container.innerHTML = '<div class="empty-state">AÚN NO HAY SERIES EN TU HISTORIAL.</div>';
     return;
   }
 
@@ -2176,13 +2199,13 @@ function renderHistoryView() {
     const totalVol = filtered.reduce((sum, s) => sum + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0);
 
     statsBar.innerHTML = `
-      <span>SESIONES: <strong>${datesDesc.length}</strong></span>
+      <span>DÍAS: <strong>${datesDesc.length}</strong></span>
       <span>SERIES: <strong>${filtered.length}</strong></span>
       <span>VOLUMEN: <strong>${formatNumber(totalVol, 0)}</strong></span>
     `;
 
     if (datesDesc.length === 0) {
-      container.innerHTML = '<div class="empty-state">NINGUNA SERIE COINCIDE CON EL FILTRO.</div>';
+      container.innerHTML = '<div class="empty-state">SIN RESULTADOS PARA ESA BÚSQUEDA.</div>';
       return;
     }
 
@@ -2240,11 +2263,11 @@ function renderHistoryView() {
       <span>SESIONES: <strong>${datesDesc.length}</strong></span>
       <span>SERIES: <strong>${exSets.length}</strong></span>
       <span>PR PESO: <strong>${formatNumber(bestWeight)}</strong></span>
-      <span>MEJOR 1RM: <strong>${formatNumber(best1RM, 1)}</strong></span>
+      <span>1RM: <strong>${formatNumber(best1RM, 1)}</strong></span>
     `;
 
     if (datesDesc.length === 0) {
-      container.innerHTML = '<div class="empty-state">SIN SERIES REGISTRADAS PARA ESTE EJERCICIO.</div>';
+      container.innerHTML = '<div class="empty-state">SIN SERIES EN ESTE EJERCICIO.</div>';
       return;
     }
 
@@ -2313,7 +2336,7 @@ function deleteSetByClientId(clientId) {
   if (!target) return;
 
   const ok = window.confirm(
-    `¿Borrar serie de ${target.exercise_name} (${formatNumber(target.weight)} ${target.weight_unit} × ${target.reps}) del ${target.workout_date}?`
+    `¿Borrar serie de ${target.exercise_name} (${formatNumber(target.weight)} ${target.weight_unit} × ${target.reps})?`
   );
   if (!ok) return;
 
@@ -2328,12 +2351,12 @@ function deleteSetByClientId(clientId) {
   closeEditModal();
   refreshAllViews();
   updateSyncBadge();
-  showToast('SERIE ELIMINADA');
+  showToast('SERIE BORRADA');
   syncWithSupabase(false);
 }
 
 // ============================================================================
-// CREACIÓN DE NUEVO EJERCICIO
+// MODAL NUEVO EJERCICIO
 // ============================================================================
 function openNewExerciseModal() {
   document.getElementById('newExerciseName').value = '';
@@ -2354,7 +2377,7 @@ function createNewExercise() {
   const unit = normalizeUnit(document.getElementById('newExerciseUnit').value);
 
   if (!name) {
-    showToast('INGRESA UN NOMBRE PARA EL EJERCICIO');
+    showToast('ESCRIBE UN NOMBRE PARA EL EJERCICIO');
     return;
   }
 
@@ -2365,7 +2388,7 @@ function createNewExercise() {
     saveLocalPrefs();
     closeNewExerciseModal();
     refreshAllViews();
-    showToast('ESE EJERCICIO YA EXISTE // SELECCIONADO');
+    showToast('ESE EJERCICIO YA EXISTE');
     return;
   }
 
@@ -2387,12 +2410,12 @@ function createNewExercise() {
   closeNewExerciseModal();
   refreshAllViews();
   updateSyncBadge();
-  showToast(`EJERCICIO CREADO: ${name.toUpperCase()}`);
+  showToast(`CREADO: ${name.toUpperCase()}`);
   syncWithSupabase(false);
 }
 
 // ============================================================================
-// PESTAÑA 4 "GRÁFICAS" CON CHART.JS (PESO MÁXIMO, VOLUMEN, 1RM EPLEY)
+// PESTAÑA 4 "GRÁFICAS" CON CHART.JS
 // ============================================================================
 function renderChartsView() {
   const exName = document.getElementById('chartExerciseSelect').value;
@@ -2437,7 +2460,7 @@ function renderChartsView() {
 
   kpiGrid.innerHTML = `
     <div class="kpi-card">
-      <span class="kpi-label">PR PESO MÁX</span>
+      <span class="kpi-label">PR PESO</span>
       <span class="kpi-val">${formatNumber(bestMaxW)} ${unitLabel}</span>
     </div>
     <div class="kpi-card">
@@ -2516,7 +2539,7 @@ function renderChartsView() {
         legend: {
           labels: {
             color: '#FFD700',
-            font: { family: fontMono, size: 11, weight: 'bold' }
+            font: { family: fontMono, size: 12, weight: 'bold' }
           }
         },
         tooltip: {
@@ -2555,7 +2578,7 @@ function renderChartsView() {
 }
 
 // ============================================================================
-// EXPORTAR TODO EL HISTORIAL A CSV EN 1 CLIC (FORMATO COMPATIBLE FITNOTES)
+// EXPORTAR HISTORIAL A CSV EN 1 CLIC
 // ============================================================================
 function exportHistoryToCSV() {
   const activeSets = sortSetsChronologically(getActiveSets());
@@ -2602,13 +2625,14 @@ function exportHistoryToCSV() {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 
-  showToast(`CSV EXPORTADO (${activeSets.length} SERIES)`);
+  showToast(`CSV DESCARGADO (${activeSets.length} SERIES)`);
 }
 
 // ============================================================================
-// NAVEGACIÓN DE 4 PESTAÑAS Y REFRESCO DE VISTAS
+// NAVEGACIÓN DE 4 PESTAÑAS Y REFRESCO
 // ============================================================================
 function switchView(targetViewId) {
+  state.activeViewId = targetViewId;
   ['viewToday', 'viewGroups', 'viewHistory', 'viewCharts'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', id !== targetViewId);
@@ -2617,6 +2641,8 @@ function switchView(targetViewId) {
   document.querySelectorAll('.nav-tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.target === targetViewId);
   });
+
+  updateTimerVisibility();
 
   if (targetViewId === 'viewGroups') {
     renderGroupsTab();
@@ -2652,29 +2678,26 @@ function refreshAllViews() {
 }
 
 // ============================================================================
-// ENLACE DE EVENTOS DOM Y SERVICE WORKER
+// EVENTOS DOM Y SERVICE WORKER
 // ============================================================================
 function bindEvents() {
-  // Login & sesión
   document.getElementById('authForm').addEventListener('submit', handleSignIn);
   document.getElementById('btnSignUp').addEventListener('click', handleSignUp);
   document.getElementById('btnLocalMode').addEventListener('click', enterLocalMode);
   document.getElementById('btnLogout').addEventListener('click', handleLogout);
 
-  // Barra superior
   document.getElementById('btnSyncNow').addEventListener('click', () => syncWithSupabase(true));
   document.getElementById('btnExportCsv').addEventListener('click', exportHistoryToCSV);
   document.getElementById('btnExportCsvHistory').addEventListener('click', exportHistoryToCSV);
 
-  // Eventos de red offline-first
   window.addEventListener('online', () => {
     updateSyncBadge();
-    showToast('CONEXIÓN RESTABLECIDA // SINCRONIZANDO...');
+    showToast('ONLINE // SINCRONIZANDO...');
     syncWithSupabase(false);
   });
   window.addEventListener('offline', () => {
     updateSyncBadge();
-    showToast('MODO OFFLINE // GUARDANDO EN LOCALSTORAGE');
+    showToast('OFFLINE // GUARDANDO EN MEMORIA LOCAL');
   });
 
   // Navegación inferior (4 pestañas)
@@ -2685,11 +2708,7 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btnGoToGroupsQuick').addEventListener('click', () => {
-    switchView('viewGroups');
-  });
-
-  // Sub-pestañas móviles dentro de RESUMEN (AVANCES | HOY)
+  // Sub-pestañas móviles dentro de RESUMEN
   document.getElementById('resumenMobileTabs').addEventListener('click', (e) => {
     const btn = e.target.closest('.mobile-col-btn');
     if (btn && btn.dataset.col) {
@@ -2697,7 +2716,7 @@ function bindEvents() {
     }
   });
 
-  // Filtros de la columna izquierda en RESUMEN
+  // Filtros en RESUMEN
   document.querySelectorAll('.summary-filter-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.summaryFilter = btn.dataset.filter;
@@ -2708,7 +2727,7 @@ function bindEvents() {
     });
   });
 
-  // Pestaña GRUPOS: selector de rutina, navegación y constructor
+  // Pestaña GRUPOS
   document.getElementById('activeGroupSelect').addEventListener('change', (e) => {
     state.prefs.activeGroupClientId = e.target.value;
     state.prefs.groupSelectedExercise = '';
@@ -2735,7 +2754,6 @@ function bindEvents() {
   document.getElementById('btnSaveGroup').addEventListener('click', saveGroupFromBuilder);
   document.getElementById('btnDeleteGroup').addEventListener('click', deleteEditingGroup);
 
-  // Navegación de ejercicios y controles +/- en GRUPOS
   document.getElementById('btnGrpPrevEx').addEventListener('click', () => stepGroupExercise(-1));
   document.getElementById('btnGrpNextEx').addEventListener('click', () => stepGroupExercise(1));
   document.getElementById('btnGrpNextPending').addEventListener('click', jumpToNextPendingGroupExercise);
@@ -2752,34 +2770,24 @@ function bindEvents() {
   document.getElementById('btnGrpRepsPlus2').addEventListener('click', () => adjustInputReps('grpRepsInput', 2));
   document.getElementById('btnGrpSaveSet').addEventListener('click', handleSaveGroupSet);
 
-  // Selectores de fecha sincronizados (Hoy y Grupos)
-  const todayIso = getLocalISODate();
-  document.getElementById('workoutDate').value = todayIso;
-  document.getElementById('grpWorkoutDate').value = todayIso;
-
-  document.getElementById('workoutDate').addEventListener('change', (e) => syncWorkoutDateInputs(e.target.value));
+  // Selector de fecha en Registro Libre (Hoy)
+  const dateInput = document.getElementById('workoutDate');
+  dateInput.value = getLocalISODate();
+  dateInput.addEventListener('change', renderTodaySession);
   document.getElementById('btnPrevDay').addEventListener('click', () => {
-    const cur = document.getElementById('workoutDate').value || getLocalISODate();
-    syncWorkoutDateInputs(shiftISODate(cur, -1));
+    dateInput.value = shiftISODate(dateInput.value || getLocalISODate(), -1);
+    renderTodaySession();
   });
   document.getElementById('btnNextDay').addEventListener('click', () => {
-    const cur = document.getElementById('workoutDate').value || getLocalISODate();
-    syncWorkoutDateInputs(shiftISODate(cur, 1));
+    dateInput.value = shiftISODate(dateInput.value || getLocalISODate(), 1);
+    renderTodaySession();
   });
-  document.getElementById('btnTodayDate').addEventListener('click', () => syncWorkoutDateInputs(getLocalISODate()));
+  document.getElementById('btnTodayDate').addEventListener('click', () => {
+    dateInput.value = getLocalISODate();
+    renderTodaySession();
+  });
 
-  document.getElementById('grpWorkoutDate').addEventListener('change', (e) => syncWorkoutDateInputs(e.target.value));
-  document.getElementById('btnGrpPrevDay').addEventListener('click', () => {
-    const cur = document.getElementById('grpWorkoutDate').value || getLocalISODate();
-    syncWorkoutDateInputs(shiftISODate(cur, -1));
-  });
-  document.getElementById('btnGrpNextDay').addEventListener('click', () => {
-    const cur = document.getElementById('grpWorkoutDate').value || getLocalISODate();
-    syncWorkoutDateInputs(shiftISODate(cur, 1));
-  });
-  document.getElementById('btnGrpTodayDate').addEventListener('click', () => syncWorkoutDateInputs(getLocalISODate()));
-
-  // Categorías y ejercicios en vista Hoy
+  // Categorías y ejercicios en Registro Libre
   document.getElementById('categoryPills').addEventListener('click', (e) => {
     const pill = e.target.closest('.cat-pill');
     if (!pill) return;
@@ -2795,7 +2803,7 @@ function bindEvents() {
     preloadLastSetForSelectedExercise();
   });
 
-  // Incremento de peso (sincronizado entre Hoy y Grupos) y unidad KG/LB
+  // Paso de peso y unidad KG/LB sincronizados
   const syncStepChipsUI = () => {
     document.querySelectorAll('.step-chip[data-step]').forEach((c) => {
       c.classList.toggle('active', Number(c.dataset.step) === Number(state.prefs.weightStep));
@@ -3008,7 +3016,6 @@ function registerServiceWorker() {
   }
 }
 
-// Arranque principal
 document.addEventListener('DOMContentLoaded', () => {
   loadLocalState();
   setWeightUnitUI(state.prefs.weightUnit);
